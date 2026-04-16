@@ -17,8 +17,6 @@ const BUF_HEIGHT: usize = HEIGHT * ZOOM;
 
 const FRAME_TIME: f32 = 1.0 / 60.0;
 
-const TICKRATE: u64 = 200; // Number of cycles per frame.
-
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut buffer: Vec<u32> = vec![0; BUF_WIDTH * BUF_HEIGHT];
 
@@ -30,6 +28,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
 
     let mut emu = Chip8::new();
+    emu.load_fonts();
 
     let args: Vec<String> = std::env::args().collect();
     if let Some(file) = args.get(1) {
@@ -50,6 +49,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let bin_name = args[0].split('/').last().unwrap_or("chip8");
         println!("Usage: {} <romfile>", bin_name);
         exit(1);
+    }
+
+    let mut tickrate = 200;
+    if let Some(rate) = args.get(2) {
+        if let Ok(rate) = u32::from_str_radix(&rate.as_str(), 10) {
+            tickrate = rate;
+        }
     }
 
     let mut time = std::time::SystemTime::now();
@@ -76,20 +82,49 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         if emu.state == RunState::Running {
-            for _ in 0..TICKRATE {
+            for _ in 0..tickrate {
                 emu.step();
             }
-            emu.dump();
+            // emu.dump();
         }
 
         for y in 0..HEIGHT {
             for x in 0..WIDTH {
-                let color = (emu.vram[x + y * WIDTH] > 0) as u32 * u32::MAX;
+                let pixel = emu.vram[x + y * WIDTH] as u32;
+                let color = (pixel > 0) as u32 * u32::MAX;
                 set_pixel(&mut buffer, x, y, color)
             }
         }
 
         window.update_with_buffer(&buffer, BUF_WIDTH, BUF_HEIGHT)?;
+
+        fn read_inputs(window: &Window) -> [bool; 16] {
+            let keys = [
+                window.is_key_down(Key::Key1),
+                window.is_key_down(Key::Key2),
+                window.is_key_down(Key::Key3),
+                window.is_key_down(Key::Key4),
+                window.is_key_down(Key::Q),
+                window.is_key_down(Key::W),
+                window.is_key_down(Key::E),
+                window.is_key_down(Key::R),
+                window.is_key_down(Key::A),
+                window.is_key_down(Key::S),
+                window.is_key_down(Key::D),
+                window.is_key_down(Key::F),
+                window.is_key_down(Key::Z),
+                window.is_key_down(Key::X),
+                window.is_key_down(Key::C),
+                window.is_key_down(Key::V),
+            ];
+            keys
+        }
+
+        emu.keys = read_inputs(&window);
+
+        if window.is_key_pressed(Key::Backquote, minifb::KeyRepeat::No) {
+            emu.dump();
+        }
 
         if !window.is_open() || window.is_key_down(Key::Escape) {
             break 'main;
@@ -120,6 +155,8 @@ struct Chip8 {
     sound_timer: u16,
     tick: u128,
     random: PRNG,
+    keys: [bool; 16],
+    pkeys: [bool; 16],
 }
 
 #[derive(Eq, PartialEq, Debug)]
@@ -165,25 +202,53 @@ impl Chip8 {
             sound_timer: 0,
             tick: 0,
             random: PRNG(0xdeadbeef),
+            keys: [false; 16],
+            pkeys: [false; 16],
         }
+    }
+
+    fn load_fonts(&mut self) {
+        let font: [u8; 80] = [
+            0xF0, 0x90, 0x90, 0x90, 0xF0, // 0
+            0x20, 0x60, 0x20, 0x20, 0x70, // 1
+            0xF0, 0x10, 0xF0, 0x80, 0xF0, // 2
+            0xF0, 0x10, 0xF0, 0x10, 0xF0, // 3
+            0x90, 0x90, 0xF0, 0x10, 0x10, // 4
+            0xF0, 0x80, 0xF0, 0x10, 0xF0, // 5
+            0xF0, 0x80, 0xF0, 0x90, 0xF0, // 6
+            0xF0, 0x10, 0x20, 0x40, 0x40, // 7
+            0xF0, 0x90, 0xF0, 0x90, 0xF0, // 8
+            0xF0, 0x90, 0xF0, 0x10, 0xF0, // 9
+            0xF0, 0x90, 0xF0, 0x90, 0x90, // A
+            0xE0, 0x90, 0xE0, 0x90, 0xE0, // B
+            0xF0, 0x80, 0x80, 0x80, 0xF0, // C
+            0xE0, 0x90, 0x90, 0x90, 0xE0, // D
+            0xF0, 0x80, 0xF0, 0x80, 0xF0, // E
+            0xF0, 0x80, 0xF0, 0x80, 0x80, // F
+        ];
+
+        self.memory[0x50..0x50 + 80].copy_from_slice(&font);
     }
 
     fn step(&mut self) {
         let addr = self.pc as usize;
         let op = squish(&self.memory[addr..=addr + 1]);
         let tick = self.tick;
+
         match self.exec_op(op) {
-            Ok(()) => {
-                self.pc += 2;
-            }
+            Ok(()) => {}
             Err(e) => {
                 println!(
-                    "[{:06}] Execution error at address {:#X} [{:#X}]: {}",
+                    "[{:06}] Execution error at address {:#06X} [{:#06X}]: {}",
                     tick, e.pc, op, e.message
                 );
                 self.state = RunState::Stopped
             }
         }
+
+        self.pkeys.copy_from_slice(&self.keys);
+        self.keys.fill(false);
+
         self.tick += 1;
     }
 
@@ -194,6 +259,8 @@ impl Chip8 {
             ((opcode & 0x00F0) >> 4) as u8,
             (opcode & 0x000F) as u8,
         ];
+
+        self.pc += 2;
 
         match nibbles {
             [0x0, 0x0, 0xE, 0x0] => {
@@ -216,14 +283,21 @@ impl Chip8 {
                     }
                 }
             }
+            [0x0, 0x0, 0xf, 0xf] => {} // hires
+            [0x0, 0x0, 0xc, y] => {
+                // Scroll display down by Y
+                self.vram
+                    .copy_within(0..WIDTH * HEIGHT - WIDTH * y as usize, y as usize * WIDTH);
+                self.vram[0..WIDTH * y as usize].fill(0);
+            }
             [0x0, a @ ..] => {
                 let _a = smush(&a);
                 // Call machine code routine
                 // ???
-                return Err(Box::new(ExecutionError::new(
-                    &self,
-                    "Unknown machine code instruction opcode.",
-                )));
+                // return Err(Box::new(ExecutionError::new(
+                //     &self,
+                //     "Unknown machine code instruction opcode.",
+                // )));
             }
             [0x1, a @ ..] => {
                 let a = smush(&a);
@@ -350,46 +424,52 @@ impl Chip8 {
                 // Reset collision flag.
                 self.v[0xf] = 0;
 
-                // Locate top-left of sprite.
+                let x = self.v[x as usize];
+                let y = self.v[y as usize];
+
+                // println!("Draw sprite {:04X} at {:04X}, {:04X}", self.i, x, y);
 
                 // Loop over sprite pixels.
                 for sy in 0..n {
                     for sx in 0..8 {
-                        let byte = (x + sx) as usize + (y + sy) as usize * WIDTH / 8;
-                        let bit = (x + sx) as usize % 8;
+                        let mask = 0x1 << (7 - sx);
 
-                        let current_byte = self.vram[byte];
+                        let sprite_byte = self.memory[self.i as usize + sy as usize];
+                        let sprite_bit = sprite_byte & mask > 0;
 
-                        let mask = 0x1 << bit;
+                        let px = x.wrapping_add(sx) & 63;
+                        let py = y.wrapping_add(sy) & 31;
 
-                        let v = match (current_byte & mask) > 0 {
-                            false => true,
-                            true => {
-                                self.v[0xf] = 1;
-                                false
-                            }
-                        };
+                        let current_pixel = self.vram[px as usize + py as usize * WIDTH] > 0;
+                        let new_pixel = current_pixel ^ sprite_bit;
 
-                        let result_byte = current_byte & (mask * (v as u8));
+                        if new_pixel && current_pixel {
+                            self.v[0xf] = 1;
+                        }
 
-                        self.vram[byte] = result_byte;
+                        self.vram[px as usize + py as usize * WIDTH] = new_pixel as u8 * u8::MAX;
                     }
                 }
             }
-            [0xE, _x, n @ ..] => {
+            [0xE, x, n @ ..] => {
                 let n = smush(&n);
                 match n {
                     0x9E => {
                         // KeyOp
                         // Skip the next instruction if key is down.
                         // if (key() == Vx)
-                        todo!()
+                        if self.keys[self.v[x as usize] as usize] {
+                            self.pc += 2;
+                        }
                     }
                     0xA1 => {
                         // KeyOp
                         // Skip the next instruction if key is not down.
                         // if (key() != Vx)
-                        todo!()
+                        // todo!()
+                        if !self.keys[self.v[x as usize] as usize] {
+                            self.pc += 2;
+                        }
                     }
                     _ => {
                         return Err(Box::new(ExecutionError::new(
@@ -412,7 +492,9 @@ impl Chip8 {
                         // KeyOp
                         // Block until key press, then store in Vx
                         // Vx = get_key()
-                        todo!()
+                        if self.keys == self.pkeys {
+                            self.pc = self.pc.saturating_sub(2);
+                        }
                     }
                     0x15 => {
                         // Timer
@@ -434,7 +516,7 @@ impl Chip8 {
                         // Set I to the location of the sprite for the character in Vx
                         // Only consider lowest nibble.
                         // Characters 0-F (in hex) are represented by a 4x5 font.
-                        todo!()
+                        self.i = 0x50 + self.v[x as usize] as u16;
                     }
                     0x33 => {
                         // BCD
@@ -443,22 +525,25 @@ impl Chip8 {
                         let tens = x % 100 - ones;
                         let hundreds = x - tens - ones;
 
-                        self.v[self.i as usize] = hundreds;
-                        self.v[self.i as usize + 1] = tens;
-                        self.v[self.i as usize + 2] = ones;
+                        self.memory[self.i as usize] = hundreds;
+                        self.i += 1;
+                        self.memory[self.i as usize] = tens;
+                        self.i += 1;
+                        self.memory[self.i as usize] = ones;
+                        self.i += 1;
                     }
                     0x55 => {
                         // Memory
                         // Store from V0..=Vx, starting at address I. The offset from I is increased by 1 for each value, but I is left unchanged.
-                        for i in 0..x as usize {
-                            self.v[i] = self.v[x as usize + i];
+                        for i in 0..=x as usize {
+                            self.memory[self.i as usize + i] = self.v[i];
                         }
                     }
                     0x65 => {
                         // Memory
                         // Load from memory into V0..=Vx, starting at address I. The offset from I is increased by 1 for each value read, but I is left unchanged.
-                        for i in 0..x as usize {
-                            self.v[x as usize + i] = self.v[i];
+                        for i in 0..=x as usize {
+                            self.v[i] = self.memory[self.i as usize + i];
                         }
                     }
                     _ => {}
@@ -472,7 +557,7 @@ impl Chip8 {
     fn dump(&self) {
         // Dump the emulator state to the console.
         println!("Emulator state:");
-        println!("---------------");
+        println!("----------------");
         println!("PC: {:04X}  I: {:04X}", self.pc, self.i);
         for r in 0..0x10 {
             print!("V{:X}: {:02X}", r, self.v[r]);
@@ -482,7 +567,7 @@ impl Chip8 {
                 print!("  ");
             }
         }
-        println!("---------------");
+        println!("----------------");
         for i in 0..20 {
             let a = self.pc as usize + i - 8;
             let value = *self.memory.get(a).unwrap_or(&0u8);
