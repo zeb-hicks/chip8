@@ -1,5 +1,3 @@
-#![feature(thread_sleep_until)]
-
 use std::error::Error;
 use std::fmt::Display;
 use std::fs::File;
@@ -10,10 +8,8 @@ use std::process::exit;
 use minifb::{Key, Window, WindowOptions};
 
 const ZOOM: usize = 16;
-const WIDTH: usize = 64;
-const HEIGHT: usize = 32;
-const BUF_WIDTH: usize = WIDTH * ZOOM;
-const BUF_HEIGHT: usize = HEIGHT * ZOOM;
+const BUF_WIDTH: usize = 64 * ZOOM;
+const BUF_HEIGHT: usize = 32 * ZOOM;
 
 const FRAME_TIME: f32 = 1.0 / 60.0;
 
@@ -31,6 +27,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     emu.load_fonts();
 
     let args: Vec<String> = std::env::args().collect();
+    // let args: Vec<String> = vec![
+    //     "bums".to_string(),
+    //     "./roms/sine.ch8".to_string(),
+    //     "20".to_string(),
+    // ];
     if let Some(file) = args.get(1) {
         // Load binary into emulator memory.
         let path = Path::new(file);
@@ -65,9 +66,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     'main: loop {
         let nt = std::time::SystemTime::now();
         let dt = nt.duration_since(time);
+        let dtf = dt?.as_secs_f32();
+
+        if dtf < FRAME_TIME {
+            window.update();
+            emu.read_inputs(&window);
+            continue 'main;
+        }
+
         time = nt;
 
-        let dtf = dt?.as_secs_f32();
         delta_timer += dtf;
         delta_sound += dtf;
 
@@ -85,42 +93,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             for _ in 0..tickrate {
                 emu.step();
             }
-            // emu.dump();
         }
 
-        for y in 0..HEIGHT {
-            for x in 0..WIDTH {
-                let pixel = emu.vram[x + y * WIDTH] as u32;
+        for y in 0..emu.height {
+            for x in 0..emu.width {
+                let pixel = emu.vram[x + y * emu.width] as u32;
                 let color = (pixel > 0) as u32 * u32::MAX;
-                set_pixel(&mut buffer, x, y, color)
+                set_pixel(&mut buffer, x, y, BUF_WIDTH / emu.width, color)
             }
         }
 
         window.update_with_buffer(&buffer, BUF_WIDTH, BUF_HEIGHT)?;
-
-        fn read_inputs(window: &Window) -> [bool; 16] {
-            let keys = [
-                window.is_key_down(Key::Key1),
-                window.is_key_down(Key::Key2),
-                window.is_key_down(Key::Key3),
-                window.is_key_down(Key::Key4),
-                window.is_key_down(Key::Q),
-                window.is_key_down(Key::W),
-                window.is_key_down(Key::E),
-                window.is_key_down(Key::R),
-                window.is_key_down(Key::A),
-                window.is_key_down(Key::S),
-                window.is_key_down(Key::D),
-                window.is_key_down(Key::F),
-                window.is_key_down(Key::Z),
-                window.is_key_down(Key::X),
-                window.is_key_down(Key::C),
-                window.is_key_down(Key::V),
-            ];
-            keys
-        }
-
-        emu.keys = read_inputs(&window);
 
         if window.is_key_pressed(Key::Backquote, minifb::KeyRepeat::No) {
             emu.dump();
@@ -128,15 +111,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         if !window.is_open() || window.is_key_down(Key::Escape) {
             break 'main;
-        }
-
-        // Delay for the rest of the sync period
-        if let Some(next_tick) =
-            std::time::Instant::now().checked_add(std::time::Duration::from_secs_f32(FRAME_TIME))
-        {
-            std::thread::sleep_until(next_tick);
-        } else {
-            return Err("Error attempting to sleep until the next frame.".into());
         }
     }
 
@@ -147,6 +121,8 @@ struct Chip8 {
     state: RunState,
     memory: [u8; 4096],
     vram: [u8; 128 * 64],
+    width: usize,
+    height: usize,
     v: [u8; 16],
     i: u16,
     pc: u16,
@@ -194,6 +170,8 @@ impl Chip8 {
             state: RunState::Running,
             memory: [0; 4096],
             vram: [0; 128 * 64],
+            width: 64,
+            height: 32,
             v: [0; 16],
             i: 0,
             pc: 0x200, // Programs start at 0x200
@@ -230,6 +208,58 @@ impl Chip8 {
         self.memory[0x50..0x50 + 80].copy_from_slice(&font);
     }
 
+    fn read_inputs(&mut self, window: &Window) {
+        self.keys.fill(false);
+        if window.is_key_down(Key::X) {
+            self.keys[0x0] = true;
+        }
+        if window.is_key_down(Key::Key1) {
+            self.keys[0x1] = true;
+        }
+        if window.is_key_down(Key::Key2) {
+            self.keys[0x2] = true;
+        }
+        if window.is_key_down(Key::Key3) {
+            self.keys[0x3] = true;
+        }
+        if window.is_key_down(Key::Q) {
+            self.keys[0x4] = true;
+        }
+        if window.is_key_down(Key::W) {
+            self.keys[0x5] = true;
+        }
+        if window.is_key_down(Key::E) {
+            self.keys[0x6] = true;
+        }
+        if window.is_key_down(Key::A) {
+            self.keys[0x7] = true;
+        }
+        if window.is_key_down(Key::S) {
+            self.keys[0x8] = true;
+        }
+        if window.is_key_down(Key::D) {
+            self.keys[0x9] = true;
+        }
+        if window.is_key_down(Key::Z) {
+            self.keys[0xA] = true;
+        }
+        if window.is_key_down(Key::C) {
+            self.keys[0xB] = true;
+        }
+        if window.is_key_down(Key::Key4) {
+            self.keys[0xC] = true;
+        }
+        if window.is_key_down(Key::R) {
+            self.keys[0xD] = true;
+        }
+        if window.is_key_down(Key::F) {
+            self.keys[0xE] = true;
+        }
+        if window.is_key_down(Key::V) {
+            self.keys[0xF] = true;
+        }
+    }
+
     fn step(&mut self) {
         let addr = self.pc as usize;
         let op = squish(&self.memory[addr..=addr + 1]);
@@ -247,7 +277,6 @@ impl Chip8 {
         }
 
         self.pkeys.copy_from_slice(&self.keys);
-        self.keys.fill(false);
 
         self.tick += 1;
     }
@@ -283,12 +312,17 @@ impl Chip8 {
                     }
                 }
             }
-            [0x0, 0x0, 0xf, 0xf] => {} // hires
+            [0x0, 0x0, 0xf, 0xf] => {
+                self.width = 128;
+                self.height = 64;
+            } // hires
             [0x0, 0x0, 0xc, y] => {
                 // Scroll display down by Y
-                self.vram
-                    .copy_within(0..WIDTH * HEIGHT - WIDTH * y as usize, y as usize * WIDTH);
-                self.vram[0..WIDTH * y as usize].fill(0);
+                self.vram.copy_within(
+                    0..self.width * self.height - self.width * y as usize,
+                    y as usize * self.width,
+                );
+                self.vram[0..self.width * y as usize].fill(0);
             }
             [0x0, a @ ..] => {
                 let _a = smush(&a);
@@ -374,7 +408,7 @@ impl Chip8 {
                         // BitOp, Vx >>= Vy, Vf = shifted bit
                         let v = self.v[x as usize];
                         self.v[0xf] = v & 0x1;
-                        self.v[x as usize] = v.unbounded_shr(self.v[y as usize] as u32);
+                        self.v[x as usize] = v.unbounded_shr(1 as u32);
                     }
                     0x7 => {
                         // Math, Vx = Vy - Vx, Vf = 0 when underflow, else 1
@@ -388,7 +422,7 @@ impl Chip8 {
                         // BitOp, Vx <<= 1, Vf = shifted bit
                         let v = self.v[x as usize];
                         self.v[0xf] = v & 0x80;
-                        self.v[x as usize] = v.unbounded_shl(self.v[y as usize] as u32);
+                        self.v[x as usize] = v.unbounded_shl(1 as u32);
                     }
                     _ => return Err(Box::new(ExecutionError::new(&self, "Invalid math opcode."))),
                 }
@@ -437,17 +471,18 @@ impl Chip8 {
                         let sprite_byte = self.memory[self.i as usize + sy as usize];
                         let sprite_bit = sprite_byte & mask > 0;
 
-                        let px = x.wrapping_add(sx) & 63;
-                        let py = y.wrapping_add(sy) & 31;
+                        let px = x.wrapping_add(sx) & (self.width as u8 - 1);
+                        let py = y.wrapping_add(sy) & (self.height as u8 - 1);
 
-                        let current_pixel = self.vram[px as usize + py as usize * WIDTH] > 0;
+                        let current_pixel = self.vram[px as usize + py as usize * self.width] > 0;
                         let new_pixel = current_pixel ^ sprite_bit;
 
-                        if new_pixel && current_pixel {
+                        if !new_pixel && current_pixel {
                             self.v[0xf] = 1;
                         }
 
-                        self.vram[px as usize + py as usize * WIDTH] = new_pixel as u8 * u8::MAX;
+                        self.vram[px as usize + py as usize * self.width] =
+                            new_pixel as u8 * u8::MAX;
                     }
                 }
             }
@@ -491,8 +526,16 @@ impl Chip8 {
                     0x0A => {
                         // KeyOp
                         // Block until key press, then store in Vx
-                        // Vx = get_key()
-                        if self.keys == self.pkeys {
+                        // Vx = get_key()aaa
+                        let mut newkey = false;
+                        for i in 0..16 {
+                            if self.keys[i] && !self.pkeys[i] {
+                                newkey = true;
+                                self.v[x as usize] = i as u8;
+                                break;
+                            }
+                        }
+                        if !newkey {
                             self.pc = self.pc.saturating_sub(2);
                         }
                     }
@@ -516,7 +559,7 @@ impl Chip8 {
                         // Set I to the location of the sprite for the character in Vx
                         // Only consider lowest nibble.
                         // Characters 0-F (in hex) are represented by a 4x5 font.
-                        self.i = 0x50 + self.v[x as usize] as u16;
+                        self.i = 0x50 + (self.v[x as usize] * 5) as u16;
                     }
                     0x33 => {
                         // BCD
@@ -585,20 +628,21 @@ impl Chip8 {
     }
 }
 
-fn set_pixel(buffer: &mut Vec<u32>, x: usize, y: usize, state: u32) {
-    let xx = x * ZOOM;
-    let yy = y * ZOOM;
-    for yi in yy..yy + ZOOM {
-        for xi in xx..xx + ZOOM {
-            buffer[xi + yi * BUF_WIDTH] = state;
-        }
+fn set_pixel(buffer: &mut Vec<u32>, x: usize, y: usize, zoom: usize, state: u32) {
+    let xx = x * zoom;
+    let yy = y * zoom;
+    for yi in yy..yy + zoom {
+        let by = xx + yi * BUF_WIDTH;
+        buffer[by..by + zoom].fill(state);
     }
 }
 
+// Smush nibbles into a u16
 fn smush(n: &[u8]) -> u16 {
     n.iter().fold(0, |acc, &n| (acc << 4) | n as u16)
 }
 
+// Smush bytes into a u16
 fn squish(b: &[u8]) -> u16 {
     b.iter().fold(0, |acc, &b| (acc << 8) | b as u16)
 }
@@ -613,5 +657,215 @@ impl PRNG {
         x ^= x << 17;
         self.0 = x;
         x
+    }
+}
+
+#[allow(dead_code)]
+fn opcode_print(opcode: u16) -> String {
+    let nibbles: [u8; 4] = [
+        ((opcode & 0xF000) >> 12) as u8,
+        ((opcode & 0x0F00) >> 8) as u8,
+        ((opcode & 0x00F0) >> 4) as u8,
+        (opcode & 0x000F) as u8,
+    ];
+
+    match nibbles {
+        [0x0, 0x0, 0xE, 0x0] => {
+            // Clear screen.
+            "Clear screen".to_string()
+        }
+        [0x0, 0x0, 0xE, 0xE] => {
+            // Return from subroutine
+            "Return from subroutine".to_string()
+        }
+        [0x0, 0x0, 0xf, 0xf] => {
+            // Switch to hires mode
+            "Switch to hi-res".to_string()
+        }
+        [0x0, 0x0, 0xc, y] => {
+            // Scroll display down by Y
+            format!("Scroll Y by {:02x}", y)
+        }
+        [0x0, a @ ..] => {
+            let a = smush(&a);
+            format!("Unknown machine code call {:04x}", a)
+        }
+        [0x1, a @ ..] => {
+            let a = smush(&a);
+            // Jump to @a
+            format!("Jump to {:04x}", a)
+        }
+        [0x2, a @ ..] => {
+            let a = smush(&a);
+            // Call subroutine at @a
+            format!("Call subroutine @{:04x}", a)
+        }
+        [0x3, x, n @ ..] => {
+            let n = smush(&n) as u8;
+            // Skip next instruction if VX == NN
+            format!("Skip if V{} == {:04x}", x, n)
+        }
+        [0x4, x, n @ ..] => {
+            let n = smush(&n) as u8;
+            // Skip next instruction if VX != NN
+            format!("Skip if V{} != {:04x}", x, n)
+        }
+        [0x5, x, y, 0] => {
+            // Skip the next instruction if VX == VY
+            format!("Skip iv V{} == V{}", x, y)
+        }
+        [0x6, x, n @ ..] => {
+            let n = smush(&n) as u8;
+            // Set VX to NN
+            format!("Set V{} to {:04x}", x, n)
+        }
+        [0x7, x, n @ ..] => {
+            let n = smush(&n) as u8;
+            // Add NN to Vx, carry unchanged
+            format!("Add {:04x} to V{}, carry unchaned", n, x)
+        }
+        [0x8, x, y, o] => {
+            match o {
+                0x0 => {
+                    // Assign, Vx = Vy
+                    format!("V{} = V{}", x, y)
+                }
+                0x1 => {
+                    // BitOp, Vx |= Vy
+                    format!("V{} |= V{}", x, y)
+                }
+                0x2 => {
+                    // BitOp, Vx &= Vy
+                    format!("V{} &= V{}", x, y)
+                }
+                0x3 => {
+                    // BitOp, Vx ^= Vy
+                    format!("V{} ^= V{}", x, y)
+                }
+                0x4 => {
+                    // Math, Vx += Vy, Vf = 1 when overflow, else 0
+                    format!("V{} += V{}, Vf = overflow", x, y)
+                }
+                0x5 => {
+                    // Math, Vx -= Vy, Vf = 0 when underflow, else 1
+                    format!("V{} -= V{}, Vf = !borrow", x, y)
+                }
+                0x6 => {
+                    // BitOp, Vx >>= 1, Vf = shifted bit
+                    format!("V{} >>= 1, Vf = shifted bit", x)
+                }
+                0x7 => {
+                    // Math, Vx = Vy - Vx, Vf = 0 when underflow, else 1
+                    format!("V{} = V{} - V{}, Vf = !borrow", x, y, x)
+                }
+                0xE => {
+                    // BitOp, Vx <<= 1, Vf = shifted bit
+                    format!("V{} <<= V{}", x, y)
+                }
+                _ => format!("Invalid math op. {:04X}", opcode),
+            }
+        }
+        [0x9, x, y, 0] => {
+            // Conditional skip
+            // Skip the next instruction if Vx != Vy
+            format!("Skip next instruction if V{} = V{}", x, y)
+        }
+        [0xA, n @ ..] => {
+            // I = n
+            let n = squish(&n);
+            format!("I = {:04x}", n)
+        }
+        [0xB, n @ ..] => {
+            // Jump to n
+            let n = squish(&n);
+            format!("Jump to {:04x}", n)
+        }
+        [0xC, x, n @ ..] => {
+            // Vx = Rand() & n
+            let n = squish(&n);
+            format!("V{} = rand() & {}", x, n)
+        }
+        [0xD, x, y, n] => {
+            // Draw
+            // draw(x, y, n)
+            format!("Draw sprite {} at [V{}, V{}]", n, x, y)
+        }
+        [0xE, x, n @ ..] => {
+            let n = smush(&n);
+            match n {
+                0x9E => {
+                    // KeyOp
+                    // Skip the next instruction if key is down.
+                    // if (key() == Vx)
+                    format!("Skip instruction if Key V{}", x)
+                }
+                0xA1 => {
+                    // KeyOp
+                    // Skip the next instruction if key is not down.
+                    // if (key() != Vx)
+                    // todo!()
+                    format!("Skip instruction if Key != V{}", x)
+                }
+                _ => {
+                    format!("Unknown instruction {:04x}", opcode)
+                }
+            }
+        }
+        [0xF, x, n @ ..] => {
+            let n = smush(&n);
+            match n {
+                0x07 => {
+                    // Timer
+                    // Set Vx to the value of the delay timer.
+                    // Vx = get_delay()
+                    format!("Set timer to V{}", x)
+                }
+                0x0A => {
+                    // KeyOp
+                    // Block until key press, then store in Vx
+                    // Vx = get_key()
+                    format!("Wait until key, V{} = key", x)
+                }
+                0x15 => {
+                    // Timer
+                    // Set delay timer to Vx
+                    format!("Set delay timer to V{}", x)
+                }
+                0x18 => {
+                    // Sound
+                    // Set the sound timer to Vx
+                    format!("Set timer to V{}", x)
+                }
+                0x1E => {
+                    // Memory
+                    // Add Vx to I, Vf unaffected
+                    format!("Add V{} to I", x)
+                }
+                0x29 => {
+                    // Memory
+                    // Set I to the location of the sprite for the character in Vx
+                    // Only consider lowest nibble.
+                    // Characters 0-F (in hex) are represented by a 4x5 font.
+                    format!("Set I to the location of sprite V{}", x)
+                }
+                0x33 => {
+                    // BCD
+                    // Store the BCD representation of Vx, with hundreds digits at memory location I, tens in location I+1, and ones in I+2
+                    format!("Store BCD representation of V{} at I..=I+2", x)
+                }
+                0x55 => {
+                    // Memory
+                    // Store from V0..=Vx, starting at address I. The offset from I is increased by 1 for each value, but I is left unchanged.
+                    format!("Store into memory at I.. from V0..=V{}", x)
+                }
+                0x65 => {
+                    // Memory
+                    // Load from memory into V0..=Vx, starting at address I. The offset from I is increased by 1 for each value read, but I is left unchanged.
+                    format!("Load from memory at I.. into V0..=V{}", x)
+                }
+                _ => format!("Unknown opcode {:04x}", opcode),
+            }
+        }
+        _ => format!("Unknown opcode {:04x}", opcode),
     }
 }
